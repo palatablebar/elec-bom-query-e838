@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from ..lexicon_release_ctrl.contracts import EditionSnapshot
+from ..lexicon_release_ctrl.contracts import EditionSnapshot, SynonymEdgeSpec
 from ..package_normalizer.contracts import NormalizedPartQuery
+from ..package_normalizer.service import classify_package_family
 from .contracts import (
     CycleReport,
     GraphEdge,
     GraphSearchConfig,
+    PartAttributeAnnotation,
     RewriteCandidate,
     RewriteNode,
     RewriteTreeResult,
@@ -26,6 +28,37 @@ DIELECTRIC_STABILITY_RANK: dict[str, int] = {
     "Z5U": 1,
     "Y5V": 1,
 }
+
+# Package families that count as surface-mount for SMD-intent candidate tiering.
+SMD_PACKAGE_FAMILIES = frozenset({"SMD_CHIP", "IC_SMD", "SMD_SMALL", "SMD_POWER"})
+
+# Fallback annotation for parts with no declared lexicon annotation: stay unknown.
+UNKNOWN_PART_ANNOTATION = PartAttributeAnnotation(part_code="")
+
+
+def _resolve_part_attributes(specs: tuple[SynonymEdgeSpec, ...]) -> dict[str, PartAttributeAnnotation]:
+    """Converge each part's own attribute annotation from declared edges targeting it.
+
+    A declared edge's attributes describe its *target* part. When several declared
+    edges annotate the same part, the highest declared edge weight wins with a
+    ``(source, relation)`` lexicographic tie-break, so the result is a pure function
+    of the edition content and never of any traversal path weight.
+    """
+    best: dict[str, tuple[tuple[float, str, str], PartAttributeAnnotation]] = {}
+    for spec in specs:
+        tgt_key = spec.target.strip().upper()
+        converge_key = (-spec.weight, spec.source.strip().upper(), spec.relation.strip().upper())
+        annotation = PartAttributeAnnotation(
+            part_code=tgt_key,
+            package=spec.package.strip().upper(),
+            temp_grade=spec.temp_grade.strip().upper() or "UNKNOWN",
+            voltage_v=spec.voltage_v,
+            dielectric=spec.dielectric.strip().upper(),
+        )
+        existing = best.get(tgt_key)
+        if existing is None or converge_key < existing[0]:
+            best[tgt_key] = (converge_key, annotation)
+    return {part: annotation for part, (_, annotation) in best.items()}
 
 
 class CompiledSynonymGraph:
@@ -77,6 +110,7 @@ class CompiledSynonymGraph:
 
         self.nodes = frozenset(nodes)
         self.edge_count = edge_count
+        self.part_attributes = _resolve_part_attributes(edition.payload.synonyms)
         self.cycle_report = analyze_graph_cycles(self.nodes, self.adjacency)
 
 
@@ -147,20 +181,37 @@ def analyze_graph_cycles(
     )
 
 
-def _passes_electrical_guard(edge: GraphEdge, query: NormalizedPartQuery) -> bool:
-    """Prevent semantic drift across incompatible voltage, dielectric, or SMD chip footprints."""
-    if query.voltage_v is not None and edge.voltage_v > 0.0:
-        if edge.voltage_v + 1e-6 < query.voltage_v:
+def _passes_electrical_guard(
+    annotation: PartAttributeAnnotation,
+    query: NormalizedPartQuery,
+    config: GraphSearchConfig,
+) -> bool:
+    """Prevent semantic drift across incompatible voltage, dielectric, or SMD chip footprints.
+
+    The guard evaluates the *arrival part's own* annotation, so reverse-synthesized
+    jumps cannot smuggle the departure edge's attributes through. Unknown (missing)
+    attributes are not disprovable and therefore pass; cross-package parts are only
+    recalled when ``allow_cross_package_recall`` is enabled.
+    """
+    if query.voltage_v is not None and annotation.voltage_v > 0.0:
+        if annotation.voltage_v + 1e-6 < query.voltage_v:
             return False
-    if query.dielectric and edge.dielectric:
+    if query.dielectric and annotation.dielectric:
         req_rank = DIELECTRIC_STABILITY_RANK.get(query.dielectric, 0)
-        cand_rank = DIELECTRIC_STABILITY_RANK.get(edge.dielectric, 0)
+        cand_rank = DIELECTRIC_STABILITY_RANK.get(annotation.dielectric, 0)
         if req_rank > 0 and cand_rank > 0 and cand_rank < req_rank:
             return False
-    if query.package_spec and edge.package:
-        if query.package_spec.package_family == "SMD_CHIP" and edge.package != query.package_spec.canonical_code:
+    if not config.allow_cross_package_recall and query.package_spec and annotation.package:
+        if query.package_spec.package_family == "SMD_CHIP" and annotation.package != query.package_spec.canonical_code:
             return False
     return True
+
+
+def _smd_candidate_tier(package: str) -> int:
+    """Tier 0 for surface-mount annotated candidates; through-hole and unknown go to tier 1."""
+    if not package:
+        return 1
+    return 0 if classify_package_family(package) in SMD_PACKAGE_FAMILIES else 1
 
 
 def expand_rewrite_tree(
@@ -222,7 +273,10 @@ def expand_rewrite_tree(
                 if edge.target in parent.path:
                     cycle_breaks += 1
                     continue
-                if config.enforce_electrical_guard and not _passes_electrical_guard(edge, query):
+                # restore the arrival part's own annotation (unknown when undeclared),
+                # never the departure edge's attributes leaked through a reverse jump
+                annotation = graph.part_attributes.get(edge.target, UNKNOWN_PART_ANNOTATION)
+                if config.enforce_electrical_guard and not _passes_electrical_guard(annotation, query, config):
                     pruned_by_electrical += 1
                     continue
 
@@ -241,10 +295,10 @@ def expand_rewrite_tree(
                     edge_weight=edge.weight,
                     cumulative_weight=cum_w,
                     relation=edge.relation,
-                    package=edge.package,
-                    temp_grade=edge.temp_grade,
-                    voltage_v=edge.voltage_v,
-                    dielectric=edge.dielectric,
+                    package=annotation.package,
+                    temp_grade=annotation.temp_grade,
+                    voltage_v=annotation.voltage_v,
+                    dielectric=annotation.dielectric,
                     path=parent.path + (edge.target,),
                 )
                 next_candidates.append(child)
@@ -276,10 +330,15 @@ def expand_rewrite_tree(
                     is_direct_seed=False,
                 )
 
-    ordered_candidates = sorted(
-        best_by_part.values(),
-        key=lambda c: (-c.cumulative_weight, c.best_depth, c.part_code),
-    )
+    # Under SMD intent, through-hole and unknown-package candidates may be recalled
+    # for scarcity coverage but must never rank ahead of surface-mount candidates.
+    smd_intent = query.package_spec is not None and query.package_spec.package_family == "SMD_CHIP"
+
+    def _candidate_order_key(candidate: RewriteCandidate) -> tuple:
+        tier = _smd_candidate_tier(candidate.package) if smd_intent else 0
+        return (tier, -candidate.cumulative_weight, candidate.best_depth, candidate.part_code)
+
+    ordered_candidates = sorted(best_by_part.values(), key=_candidate_order_key)
     if len(ordered_candidates) > config.max_total_candidates:
         pruned_by_beam += len(ordered_candidates) - config.max_total_candidates
         ordered_candidates = ordered_candidates[: config.max_total_candidates]

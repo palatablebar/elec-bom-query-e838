@@ -8,7 +8,7 @@
 
 - **M1 `part_tokenizer`**：多字节 CJK、全角字符、电学连字（`℃`/`㎌`/`Ω`/`μ`）及零宽字符清洗切分，精确保留原文字符级与 UTF-8 字节级 Offset 映射。
 - **M2 `package_normalizer`**：SMD 英制/公制封装换算（如 `2012M <-> 0805`）、IC 封装别名归一、被动器件 SI 单位与 EIA 三位码解析（`0.1uF`/`100nF`/`104K`、`4K7`/`4.7kΩ`、`2R2`），以及工作温区与车规等级（AEC-Q200/Q100）归一。
-- **M3 `bom_synonym_graph`**：基于活跃词典版本编译双向替代料同义图，采用 Tarjan 强连通分量检测与路径祖先防环机制消除同义环，通过受控束搜索（Beam Search）与电学参数兼容护栏防止扇出爆炸与耐压/介质降级漂移。
+- **M3 `bom_synonym_graph`**：基于活跃词典版本编译双向替代料同义图，采用 Tarjan 强连通分量检测与路径祖先防环机制消除同义环，通过受控束搜索（Beam Search）与电学参数兼容护栏防止扇出爆炸与耐压/介质降级漂移；反向跳转按到达料号自身标注还原（缺标注留未知），贴片诉求下插件料与未知封装料不排到贴片候选前。
 - **M4 `eol_compliance_gate`**：按版本化规则执行停产（EOL）、禁用（PROHIBITED）、RoHS 不合规与不推荐新设计（NRND）拦截，严格按 UTC 半开生效窗 `[effective_from, effective_until)` 与严重度优先级生成结构化拦截单。
 - **M5 `temp_grade_ranker`**：基于最大偏移 Log-Sum-Exp 的数值稳定温度缩放 Softmax、验证集 NLL 温度校准与 ECE/Brier 指标评估，以及基于自由能与最大 Logit 的 OOD / 低覆盖拒识门控。
 - **M6 `lexicon_release_ctrl`**：SQLite WAL 模式下的词典世代管理、乐观锁提交（`expected_version`）、确定性灰度切流（Canary Split）、版本回滚与规范化 `config_hash` 广播。

@@ -16,6 +16,7 @@
     "hop_decay": 0.86,
     "min_cumulative_weight": 0.25,
     "enforce_electrical_guard": true,
+    "allow_cross_package_recall": true,
     "cache_max_entries": 256
   },
   "compliance_gate": {

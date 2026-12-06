@@ -16,6 +16,7 @@ class GraphSearchConfig:
     hop_decay: float = 0.86
     min_cumulative_weight: float = 0.25
     enforce_electrical_guard: bool = True
+    allow_cross_package_recall: bool = False
     cache_max_entries: int = 256
 
     @classmethod
@@ -29,6 +30,7 @@ class GraphSearchConfig:
             hop_decay=max(0.1, min(1.0, float(data.get("hop_decay", 0.86)))),
             min_cumulative_weight=max(0.0, min(1.0, float(data.get("min_cumulative_weight", 0.25)))),
             enforce_electrical_guard=bool(data.get("enforce_electrical_guard", True)),
+            allow_cross_package_recall=bool(data.get("allow_cross_package_recall", False)),
             cache_max_entries=max(8, int(data.get("cache_max_entries", 256))),
         )
 
@@ -46,6 +48,22 @@ class GraphEdge:
     voltage_v: float = 0.0
     dielectric: str = ""
     is_reverse_synthesized: bool = False
+
+
+@dataclass(frozen=True)
+class PartAttributeAnnotation:
+    """Own-attribute annotation of a single part number, converged at graph compile time.
+
+    Declared lexicon edges annotate their *target* part; the surviving value for each
+    part is a pure function of the edition content (never of any search path weight),
+    so reverse-synthesized jumps can restore the arrival part's own attributes.
+    """
+
+    part_code: str
+    package: str = ""
+    temp_grade: str = "UNKNOWN"
+    voltage_v: float = 0.0
+    dielectric: str = ""
 
 
 @dataclass(frozen=True)

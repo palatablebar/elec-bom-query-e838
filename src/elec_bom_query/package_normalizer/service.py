@@ -9,6 +9,12 @@ from .contracts import NormalizedPartQuery, NormalizerPolicy, TempGrade
 from .normalizer import normalize_package, normalize_token_result
 
 
+def classify_package_family(raw_package: str) -> str:
+    """Return the normalized package family for a raw package code, or "" when unrecognized."""
+    spec = normalize_package(raw_package)
+    return spec.package_family if spec else ""
+
+
 class PackageNormalizerService:
     """Normalizes tokenized BOM shorthand queries into canonical electrical specs."""
 
